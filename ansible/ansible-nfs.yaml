@@ -1,0 +1,67 @@
+# ...existing code...
+- name: Install and configure NFS
+  hosts: k8s-master
+  become: true
+  vars_files:
+    - vars.yml
+  tags: [nfs]
+  vars:
+    nfs_export_root: /var/storage/k8s
+  tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install NFS server packages
+      ansible.builtin.apt:
+        name:
+          - nfs-kernel-server
+          - nfs-common
+        state: present
+        update_cache: false
+
+    - name: Ensure export root exists
+      ansible.builtin.file:
+        path: "{{ nfs_export_root }}"
+        state: directory
+        owner: "{{ ansible_user | default('root') }}"
+        group: "{{ ansible_user | default('root') }}"
+        mode: '0755'
+        recurse: true
+
+    - name: Write single export for k8s storage
+      ansible.builtin.copy:
+        dest: /etc/exports.d/kubestorage.exports
+        content: |
+          {{ nfs_export_root }} *(rw,sync,no_subtree_check,fsid=0,no_root_squash,insecure)
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Reload NFS exports
+
+    - name: Ensure rpcbind is running (required by NFS)
+      ansible.builtin.service:
+        name: rpcbind
+        state: started
+        enabled: true
+
+    - name: Ensure nfs-server is enabled and running
+      ansible.builtin.service:
+        name: nfs-kernel-server
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Reload NFS exports
+      ansible.builtin.command: exportfs -rav
+      become: true
+      changed_when: false
+      notify:
+        - Restart NFS server
+
+    - name: Restart NFS server
+      ansible.builtin.service:
+        name: nfs-kernel-server
+        state: restarted
+        enabled: true

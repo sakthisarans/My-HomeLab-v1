@@ -1,0 +1,327 @@
+# export ANSIBLE_HOST_KEY_CHECKING=False
+#  ansible-playbook -i hosts ansible-setup-user.yaml -e "sa_name=myuser kube_namespace=dev role=contributor smtp_password=''" 
+# API groups that can be assigned in Role:
+# | API Group                      | Notes                                                          |
+# | ------------------------------ | -------------------------------------------------------------- |
+# | `""`                           | Core API group (pods, services, secrets, configmaps, etc.)     |
+# | `apps`                         | deployments, statefulsets, daemonsets, replicasets             |
+# | `batch`                        | jobs, cronjobs                                                 |
+# | `networking.k8s.io`            | ingresses, networkpolicies                                     |
+# | `policy`                       | poddisruptionbudgets, podsecuritypolicies                      |
+# | `rbac.authorization.k8s.io`    | roles, rolebindings, clusterroles, clusterrolebindings         |
+# | `storage.k8s.io`               | storageclasses, volumeattachments                              |
+# | `admissionregistration.k8s.io` | mutatingwebhookconfigurations, validatingwebhookconfigurations |
+# | `apiextensions.k8s.io`         | customresourcedefinitions (CRDs)                               |
+# | `coordination.k8s.io`          | leases                                                         |
+# | `scheduling.k8s.io`            | priorityclasses                                                |
+# | `metrics.k8s.io`               | nodes, pods metrics (if metrics-server installed)              |
+# | `certificates.k8s.io`          | certificatesigningrequests                                     |
+
+# resources that can be assigned in Role:
+# pods
+# pods/log
+# pods/status
+# services
+# endpoints
+# configmaps
+# secrets
+# persistentvolumeclaims
+# persistentvolumes
+# events
+# serviceaccounts
+# namespaces
+# replicationcontrollers
+
+---
+- name: Generate kubeconfig for ServiceAccount in MicroK8s
+  hosts: k8s-master
+  gather_facts: false
+  vars:
+    sa_name: "{{ sa_name | default('default') }}"
+    kube_namespace: "{{ kube_namespace | default('default') }}"
+    role: "{{ role | default('viewer') }}"
+    secret_name: "{{ sa_name }}-token"
+    kubeconfig_file: "{{ sa_name }}.kubeconfig"
+    smtp_host: "smtp.gmail.com"
+
+  tasks:
+
+    # ---------------- Namespace ----------------
+    - name: Check if namespace exists
+      ansible.builtin.command: microk8s kubectl get namespace {{ kube_namespace }}
+      register: ns_check
+      failed_when: false
+      changed_when: false
+
+    - name: Create namespace if missing
+      ansible.builtin.command: microk8s kubectl create namespace {{ kube_namespace }}
+      when: ns_check.rc != 0
+      register: ns_create
+      failed_when: false
+      changed_when: "'created' in ns_create.stdout"
+
+    # ---------------- ServiceAccount ----------------
+    - name: Check if ServiceAccount exists
+      ansible.builtin.command: microk8s kubectl get sa {{ sa_name }} -n {{ kube_namespace }}
+      register: sa_check
+      failed_when: false
+      changed_when: false
+
+    - name: Create ServiceAccount if missing
+      ansible.builtin.command: microk8s kubectl create serviceaccount {{ sa_name }} -n {{ kube_namespace }}
+      when: sa_check.rc != 0
+      register: sa_create
+      failed_when: false
+      changed_when: "'created' in sa_create.stdout"
+
+    # ---------------- Token Secret ----------------
+    - name: Create ServiceAccount token Secret YAML (temp)
+      ansible.builtin.copy:
+        dest: /tmp/{{ secret_name }}.yaml
+        content: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: {{ secret_name }}
+            namespace: {{ kube_namespace }}
+            annotations:
+              kubernetes.io/service-account.name: {{ sa_name }}
+          type: kubernetes.io/service-account-token
+        mode: '0600'
+      when: sa_check.rc != 0
+
+    - name: Apply token secret
+      ansible.builtin.command: microk8s kubectl apply -f /tmp/{{ secret_name }}.yaml
+      changed_when: false
+      when: sa_check.rc != 0
+
+    - name: Wait for token population
+      ansible.builtin.wait_for:
+        timeout: 10
+        path: /tmp/{{ secret_name }}.yaml
+      when: sa_check.rc != 0
+
+    # ---------------- Get token and CA ----------------
+    - name: Get ServiceAccount token
+      ansible.builtin.command: >
+        microk8s kubectl get secret {{ secret_name }} -n {{ kube_namespace }}
+        -o jsonpath='{.data.token}'
+      register: token_b64
+      changed_when: false
+      failed_when: false
+
+    - name: Decode token
+      ansible.builtin.set_fact:
+        token: "{{ token_b64.stdout | b64decode }}"
+
+    - name: Get CA certificate
+      ansible.builtin.command: >
+        microk8s kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}'
+      register: ca_b64
+      changed_when: false
+      failed_when: false
+
+    # ---------------- Cluster info ----------------
+    - name: Get cluster name
+      ansible.builtin.command: microk8s kubectl config view --minify -o jsonpath='{.clusters[0].name}'
+      register: cluster_name
+      changed_when: false
+
+    # - name: Get cluster server
+    #   ansible.builtin.command: microk8s kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'
+    #   register: cluster_server
+    #   changed_when: false
+
+    # ---------------- Role / RoleBinding ----------------
+    - name: Check existing bindings
+      block:
+        - name: Check admin ClusterRoleBinding
+          ansible.builtin.command: microk8s kubectl get clusterrolebinding {{ sa_name }}-admin-binding
+          register: rb_check_admin
+          failed_when: false
+          changed_when: false
+
+        - name: Check contributor RoleBinding
+          ansible.builtin.command: microk8s kubectl get rolebinding {{ sa_name }}-contributor-binding -n {{ kube_namespace }}
+          register: rb_check_contributor
+          failed_when: false
+          changed_when: false
+
+        - name: Check viewer RoleBinding
+          ansible.builtin.command: microk8s kubectl get rolebinding {{ sa_name }}-viewer-binding -n {{ kube_namespace }}
+          register: rb_check_viewer
+          failed_when: false
+          changed_when: false
+
+    - name: Create ClusterRoleBinding for admin
+      ansible.builtin.command: >
+        microk8s kubectl create clusterrolebinding {{ sa_name }}-admin-binding
+        --clusterrole=cluster-admin
+        --serviceaccount={{ kube_namespace }}:{{ sa_name }}
+      when:
+        - role == 'admin'
+        - rb_check_admin.rc != 0
+      register: crb_create
+      failed_when: false
+      changed_when: "'created' in crb_create.stdout"
+
+    - name: Create contributor Role YAML
+      ansible.builtin.copy:
+        dest: /tmp/{{ sa_name }}-contributor-role.yaml
+        content: |
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            namespace: {{ kube_namespace }}
+            name: {{ sa_name }}-contributor-role
+          rules:
+            - apiGroups: [""]
+              resources: ["pods","services","deployments","namespaces"]
+              verbs: ["get","list","create","update","patch"]
+            - apiGroups: [""]
+              resources: ["secrets"]
+              verbs: ["get","list"]
+        mode: '0600'
+      when:
+        - role == 'contributor'
+        - rb_check_contributor.rc != 0
+
+    - name: Apply contributor Role
+      ansible.builtin.command: microk8s kubectl apply -f /tmp/{{ sa_name }}-contributor-role.yaml
+      when:
+        - role == 'contributor'
+        - rb_check_contributor.rc != 0
+      changed_when: false
+
+    - name: Bind contributor Role to ServiceAccount
+      ansible.builtin.command: microk8s kubectl create rolebinding {{ sa_name }}-contributor-binding \
+               --role={{ sa_name }}-contributor-role \
+               --serviceaccount={{ kube_namespace }}:{{ sa_name }} \
+               -n {{ kube_namespace }}
+      when:
+        - role == 'contributor'
+        - rb_check_contributor.rc != 0
+      failed_when: false
+      changed_when: "'created' in rb_create_contributor.stdout"
+
+    - name: Create viewer Role YAML
+      ansible.builtin.copy:
+        dest: /tmp/{{ sa_name }}-viewer-role.yaml
+        content: |
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            namespace: {{ kube_namespace }}
+            name: {{ sa_name }}-viewer-role
+          rules:
+            - apiGroups: ["*"]
+              resources: ["*"]
+              verbs: ["get","list","watch"]
+        mode: '0600'
+      when:
+        - role == 'viewer'
+        - rb_check_viewer.rc != 0
+
+    - name: Apply viewer Role
+      ansible.builtin.command: microk8s kubectl apply -f /tmp/{{ sa_name }}-viewer-role.yaml
+      when:
+        - role == 'viewer'
+        - rb_check_viewer.rc != 0
+      changed_when: false
+
+    - name: Bind viewer Role to ServiceAccount
+      ansible.builtin.command: microk8s kubectl create rolebinding {{ sa_name }}-viewer-binding \
+               --role={{ sa_name }}-viewer-role \
+               --serviceaccount={{ kube_namespace }}:{{ sa_name }} \
+               -n {{ kube_namespace }}
+      when:
+        - role == 'viewer'
+        - rb_check_viewer.rc != 0
+      failed_when: false
+      changed_when: "'created' in stdout"
+
+    # ---------------- Kubeconfig ----------------
+    # server:  {{ cluster_server.stdout }}
+    - name: Create kubeconfig file
+      ansible.builtin.copy:
+        dest: "/tmp/{{ kubeconfig_file }}"
+        mode: '0600'
+        content: |
+          apiVersion: v1
+          kind: Config
+          clusters:
+          - name: {{ cluster_name.stdout }}
+            cluster:
+              certificate-authority-data: {{ ca_b64.stdout }}
+              server: basedomain.domain.com
+          contexts:
+          - name: {{ sa_name }}-context
+            context:
+              cluster: {{ cluster_name.stdout }}
+              user: {{ sa_name }}
+              namespace: {{ kube_namespace }}
+          current-context: {{ sa_name }}-context
+          users:
+          - name: {{ sa_name }}
+            user:
+              token: {{ token }}
+
+    - name: Display kubeconfig path
+      ansible.builtin.debug:
+        msg: "✅ Kubeconfig generated: {{ kubeconfig_file }}"
+    
+    
+    - name: Send certificate email
+      community.general.mail:
+        host: "{{ smtp_host }}"
+        port: 587
+        username: "ZZZZZ@ZZZ.ZZ"
+        password: "{{ smtp_password }}"
+        to: "xxx@xxx.xx"
+        subject: "Kubernetes access details for {{ sa_name }}"
+        body: |
+          Hi {{ sa_name }},
+
+          Welcome aboard! 👋
+
+          Your Kubernetes access certificate has been successfully generated.
+          Please find your kubeconfig file attached — this file allows you to securely connect to the cluster.
+
+          🔒 Important:
+
+          Keep this file secure — it contains sensitive credentials.
+
+          We do not retain a copy for security reasons. If it's lost, a new one will need to be generated.
+
+          Do not share it with anyone who is not authorized to access the cluster.
+
+          If you have any questions or need help getting started, feel free to reach out to our team — we're happy to assist.
+
+          Welcome again, and happy Kuberneting! ☸️
+
+
+          -----------------------------------------
+          Access Details: 
+          
+          Certificate: {{ ca_b64.stdout }}
+          token: {{ token }}
+          service account: {{ sa_name }}
+          namespace: {{ kube_namespace }}
+          role: {{ role }}
+
+          Regards,
+          Admin
+
+        attach:
+          - "/tmp/{{ kubeconfig_file }}"
+
+    # ---------------- Cleanup temp files ----------------
+    - name: Cleanup temporary YAMLs
+      ansible.builtin.file:
+        path: "/tmp/{{ item }}"
+        state: absent
+      loop:
+        - "{{ secret_name }}.yaml"
+        - "{{ sa_name }}-contributor-role.yaml"
+        - "{{ sa_name }}-viewer-role.yaml"
+        - "{{ kubeconfig_file }}"

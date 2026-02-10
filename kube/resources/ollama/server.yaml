@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollamaserver
+  namespace: ai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollamaserver
+      category: ai
+  template:
+    metadata:
+      labels:
+        app: ollamaserver
+        category: ai
+    spec:
+      nodeSelector:
+        role: ai
+      containers:
+      - name: ollamaserver
+        image: ollama/ollama:latest
+        resources:
+          requests:
+            cpu: 1400m
+            memory: 1500Mi
+          limits:
+            cpu: 2000m
+            memory: 1900Mi
+        livenessProbe:
+          tcpSocket:
+            port: 11434
+          initialDelaySeconds: 5
+          timeoutSeconds: 5
+          successThreshold: 1
+          failureThreshold: 3
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 11434
+          initialDelaySeconds: 5
+          timeoutSeconds: 2
+          successThreshold: 1
+          failureThreshold: 3
+          periodSeconds: 10
+        ports:
+        - containerPort: 11434
+          name: ollamaserver
+        volumeMounts:
+        - name: modelpath
+          mountPath: /root/.ollama
+      volumes:
+      - name: modelpath
+        persistentVolumeClaim:
+          claimName: ai-model-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: myllm
+  namespace: ai
+spec:
+  selector:
+    app: ollamaserver
+  type: ClusterIP
+  sessionAffinity: None
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 10800
+  ports:
+  - name: ollamaserver
+    protocol: TCP
+    port: 80
+    targetPort: 11434

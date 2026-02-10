@@ -1,0 +1,55 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: homeassistant
+  namespace: ha
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: homeassistant
+  template:
+    metadata:
+      labels:
+        app: homeassistant
+    spec:
+      hostNetwork: true    
+      containers:
+        - name: homeassistant
+          image: ghcr.io/home-assistant/home-assistant:stable
+          resources:
+            requests:
+              memory: "600Mi"
+              cpu: "500m"
+            limits:
+              memory: "900Mi"
+              cpu: "700m"
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: config
+              mountPath: /config
+
+          ports:
+            - containerPort: 8123
+      restartPolicy: Always
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: ha-config-pvc
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: homeassistant
+  namespace: ha
+spec:
+  type: NodePort
+  selector:
+    app: homeassistant
+  ports:
+    - port: 80
+      targetPort: 8123
+      nodePort: 30812 

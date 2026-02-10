@@ -1,0 +1,37 @@
+
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: postgres-sql-pv
+  namespace: db
+spec:
+  capacity:
+    storage: 10Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteMany
+  storageClassName: postgres-storage-class
+  persistentVolumeReclaimPolicy: Retain
+  mountOptions:
+    - nfsvers=4
+  nfs:
+    path: /mnt/storage/kubestorage/db/postgres/data
+    server: <NFSIP>
+    readOnly: false
+
+---
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-sql-pvc
+  namespace: db
+  labels:
+    app: postgres-sql-pvc
+spec:
+  storageClassName: postgres-storage-class
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 10Gi

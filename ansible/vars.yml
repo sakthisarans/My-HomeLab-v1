@@ -1,0 +1,4 @@
+ansible_user: sakthi
+microk8s_channel: "latest/stable"
+metallb_range: "192.168.1.100-192.168.1.150"
+repo_url: "https://github.com/sakthisarans/My-HomeLab.git" 

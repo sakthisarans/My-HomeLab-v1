@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vectorstore
+  namespace: DB
+spec:
+  selector:
+    matchLabels:
+      app: vectorstore
+  template:
+    metadata:
+      labels:
+        app: vectorstore
+    spec:
+      containers:
+      - name: vectorstore
+        image: cr.weaviate.io/semitechnologies/weaviate:1.32.9
+        args:
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8080'
+        - --scheme
+        - http
+        envFrom:
+        - configMapRef:
+            name: vectorstore-config
+        resources:
+            requests:
+              memory: "400Mi"
+              cpu: "300m"
+            limits:
+              memory: "600Mi"
+              cpu: "500m"
+        ports:
+        - containerPort: 6379
+        - containerPort: 50051
+        volumeMounts:
+        - name: vectordata
+          mountPath: /var/lib/weaviate
+      volumes:
+      - name: vectordata
+        persistentVolumeClaim:
+          claimName: vector-data-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: weaviate
+  namespace: DB
+spec:
+  selector:
+    app: vectorstore
+  ports:
+  - port: 8080
+    targetPort: 8080
+  - port: 50051
+    targetPort: 50051
